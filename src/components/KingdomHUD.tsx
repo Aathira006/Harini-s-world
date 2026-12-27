@@ -82,16 +82,6 @@ export function KingdomHUD({
 
   return (
     <>
-      {/* Top-Left whisper-quiet branding */}
-      <div className="fixed top-5 left-5 sm:left-7 z-20 pointer-events-none select-none">
-        <p
-          className="font-display text-xl sm:text-2xl font-medium tracking-wide text-[#faf5ea]"
-          style={{ textShadow: '0 2px 14px rgba(10, 14, 12, 0.78)' }}
-        >
-          Harini’s Enchanted Kingdom
-        </p>
-      </div>
-
       {/* Contextual quiet interaction whisper when near a creature, keepsake, tea table, or letter */}
       {nearby && !hidePrompt && (
         <div className="fixed inset-x-0 bottom-24 z-20 flex justify-center px-4 pointer-events-none">
@@ -226,19 +216,6 @@ export function KingdomHUD({
             <Compass className="w-3.5 h-3.5" />
           </button>
         </div>
-      </div>
-
-      {/* Subtle creator credit & required copyright line */}
-      <div
-        className="hidden sm:block fixed bottom-4 right-6 z-10 pointer-events-none select-none text-right"
-        style={{ textShadow: '0 1px 8px rgba(8, 12, 10, 0.8)' }}
-      >
-        <p className="font-display italic text-xs text-[#f2e8d4]/90">
-          Secretly created with love by Nitheesh ♡
-        </p>
-        <p className="text-[10px] tracking-wide text-[#dcd1bc]/70 mt-0.5">
-          © Built and designed by Pairode
-        </p>
       </div>
     </>
   );

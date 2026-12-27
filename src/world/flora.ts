@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   getGroundHeight,
   isInsideRiver,
@@ -29,15 +30,14 @@ export interface FloraSystem {
  * - Detailed 6-petal cupped white meadow blossoms with golden stamen crowns, curved stems & basal leaves
  * - Crossed painterly grass tuft clusters & woodland fern rosettes swaying smoothly in breeze
  */
-export function createFlora(textures: KingdomTextures): FloraSystem {
+export function createFlora(textures: KingdomTextures, isMobile = false): FloraSystem {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const windUniform = { value: 0 };
 
   const barkMat = new THREE.MeshStandardMaterial({
     map: textures.barkMap,
-    bumpMap: textures.barkBump,
-    bumpScale: 0.14,
+    ...(isMobile ? {} : { bumpMap: textures.barkBump, bumpScale: 0.14 }),
     roughness: 0.92,
     metalness: 0.02,
     color: 0x765a42,
@@ -92,44 +92,62 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
     color: 0x625d76,
     roughness: 0.88,
     metalness: 0.04,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.1,
+    ...(isMobile ? {} : { bumpMap: textures.stoneBump, bumpScale: 0.1 }),
   });
 
   disposables.push(barkMat, foliageCardMat, blossomCardMat, sprayGeo, mossRockMat);
 
-  // Helper to attach a lush volumetric multi-card botanical bough cluster at any branch tip
-  const addBoughSpray = (
-    parent: THREE.Group,
-    pos: THREE.Vector3,
-    scale: number,
-    mat: THREE.Material,
-    seed: number
-  ) => {
-    const cluster = new THREE.Group();
-    cluster.position.copy(pos);
-    // 3 intersecting curved cards rotated organically -> zero flat look, zero round blob look!
-    const configs: Array<[number, number, number]> = [
-      [0.18, seed * 1.1, 0.08],
-      [-0.22, seed * 1.1 + 1.05, -0.14],
-      [0.42, seed * 1.1 + 2.15, 0.22],
-      [-0.55, seed * 1.1 + 3.0, -0.12],
-    ];
-    configs.forEach(([rx, ry, rz], k) => {
-      const m = new THREE.Mesh(sprayGeo, mat);
-      const s = scale * (0.86 + ((k * 37 + seed) % 10) * 0.032);
-      m.scale.set(s * 1.08, s * 0.92, s);
-      m.rotation.set(rx, ry, rz);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      cluster.add(m);
-    });
-    parent.add(cluster);
+  // Batching collectors: slashes ~1,800 draw calls from 33 hero trees down to just 3 draw calls!
+  const barkGeos: THREE.BufferGeometry[] = [];
+  const foliageMatrices: THREE.Matrix4[] = [];
+  const blossomMatrices: THREE.Matrix4[] = [];
+  const _mLocal = new THREE.Matrix4();
+  const _mCard = new THREE.Matrix4();
+  const _euler = new THREE.Euler();
+  const _quat = new THREE.Quaternion();
+  const _scale = new THREE.Vector3();
+  const _pos = new THREE.Vector3();
+
+  const pushBarkGeo = (geo: THREE.BufferGeometry, treeMat: THREE.Matrix4) => {
+    const g = geo.index ? geo.toNonIndexed() : geo.clone();
+    g.applyMatrix4(treeMat);
+    barkGeos.push(g);
+    geo.dispose();
   };
 
-  // Sculpted fairytale tree builder with flaring roots, sinuous trunk, forked branches & painterly leaf sprays
-  const buildFairytaleTree = (seed: number, scale: number, hasBlossoms: boolean): THREE.Group => {
-    const tree = new THREE.Group();
+  // Collect lush volumetric multi-card botanical bough transforms at any branch tip
+  const addBoughSpray = (
+    treeMat: THREE.Matrix4,
+    pos: THREE.Vector3,
+    scale: number,
+    isBlossom: boolean,
+    seed: number
+  ) => {
+    const targetList = isBlossom ? blossomMatrices : foliageMatrices;
+    // Use 3 intersecting curved cards on laptop, 2 on mobile -> lush volume with way less overdraw!
+    const configs: Array<[number, number, number]> = isMobile
+      ? [
+          [0.16, seed * 1.1, 0.08],
+          [-0.24, seed * 1.1 + 1.55, -0.14],
+        ]
+      : [
+          [0.18, seed * 1.1, 0.08],
+          [-0.22, seed * 1.1 + 1.05, -0.14],
+          [0.42, seed * 1.1 + 2.15, 0.22],
+        ];
+    configs.forEach(([rx, ry, rz], k) => {
+      const s = scale * (0.88 + ((k * 37 + seed) % 10) * 0.032) * (isMobile ? 1.14 : 1.04);
+      _euler.set(rx, ry, rz);
+      _quat.setFromEuler(_euler);
+      _scale.set(s * 1.08, s * 0.92, s);
+      _mLocal.compose(pos, _quat, _scale);
+      _mCard.multiplyMatrices(treeMat, _mLocal);
+      targetList.push(_mCard.clone());
+    });
+  };
+
+  // Sculpted fairytale tree builder with flaring roots, sinuous trunk, forked branches & batched leaf sprays
+  const buildFairytaleTree = (seed: number, treeMat: THREE.Matrix4, hasBlossoms: boolean) => {
     const rng = (offset: number) => {
       const s = Math.sin(seed * 91.7 + offset * 47.3) * 43758.5453;
       return s - Math.floor(s);
@@ -146,7 +164,7 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
       new THREE.Vector3((rng(7) - 0.5) * 0.5, h, (rng(8) - 0.5) * 0.5),
     ];
     const trunkCurve = new THREE.CatmullRomCurve3(trunkPts);
-    const trunkGeo = new THREE.TubeGeometry(trunkCurve, 12, baseR * 0.82, 9, false);
+    const trunkGeo = new THREE.TubeGeometry(trunkCurve, isMobile ? 8 : 10, baseR * 0.82, isMobile ? 7 : 8, false);
     const tp = trunkGeo.attributes.position;
     for (let i = 0; i < tp.count; i++) {
       const py = tp.getY(i);
@@ -157,11 +175,7 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
       tp.setZ(i, c.z + (tp.getZ(i) - c.z) * flare);
     }
     trunkGeo.computeVertexNormals();
-    const trunk = new THREE.Mesh(trunkGeo, barkMat);
-    trunk.castShadow = true;
-    trunk.receiveShadow = true;
-    tree.add(trunk);
-    disposables.push(trunkGeo);
+    pushBarkGeo(trunkGeo, treeMat);
 
     // 2. Exposed mossy anchoring roots sunk deeply underground
     for (let r = 0; r < 4; r++) {
@@ -171,12 +185,8 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
         new THREE.Vector3(Math.cos(ang) * baseR * 1.9, 0.2, Math.sin(ang) * baseR * 1.9),
         new THREE.Vector3(Math.cos(ang + 0.16) * baseR * 3.1, -1.15, Math.sin(ang + 0.16) * baseR * 3.1),
       ]);
-      const rGeo = new THREE.TubeGeometry(rCurve, 8, baseR * 0.36, 7, false);
-      const root = new THREE.Mesh(rGeo, barkMat);
-      root.castShadow = true;
-      root.receiveShadow = true;
-      tree.add(root);
-      disposables.push(rGeo);
+      const rGeo = new THREE.TubeGeometry(rCurve, 6, baseR * 0.36, 6, false);
+      pushBarkGeo(rGeo, treeMat);
     }
 
     // 3. Asymmetric graceful sweeping limbs + layered painterly foliage sprays
@@ -196,29 +206,22 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
         crownStart.z + Math.sin(ang) * reach
       );
       const bCurve = new THREE.CatmullRomCurve3([crownStart.clone(), bMid, bEnd]);
-      const bGeo = new THREE.TubeGeometry(bCurve, 7, 0.14 + (1 - b / numBranches) * 0.05, 6, false);
-      const branch = new THREE.Mesh(bGeo, barkMat);
-      branch.castShadow = true;
-      tree.add(branch);
-      disposables.push(bGeo);
+      const bGeo = new THREE.TubeGeometry(bCurve, 6, 0.14 + (1 - b / numBranches) * 0.05, 5, false);
+      pushBarkGeo(bGeo, treeMat);
 
       const useBlossom = hasBlossoms && b % 2 === 0;
-      addBoughSpray(tree, bEnd, 0.92 + rng(40 + b) * 0.38, useBlossom ? blossomCardMat : foliageCardMat, seed + b * 7);
-      // Secondary mid-branch leaf spray for rich layered canopy density
-      addBoughSpray(tree, bMid.clone().add(new THREE.Vector3(0, 0.5, 0)), 0.72, foliageCardMat, seed + b * 13);
+      addBoughSpray(treeMat, bEnd, 0.94 + rng(40 + b) * 0.38, useBlossom, seed + b * 7);
+      addBoughSpray(treeMat, bMid.clone().add(new THREE.Vector3(0, 0.5, 0)), 0.76, false, seed + b * 13);
     }
 
     // Crown apex irregular airy sprays
     addBoughSpray(
-      tree,
+      treeMat,
       trunkPts[3].clone().add(new THREE.Vector3(0, 1.35, 0)),
-      1.18,
-      hasBlossoms ? blossomCardMat : foliageCardMat,
+      1.2,
+      hasBlossoms,
       seed + 99
     );
-
-    tree.scale.setScalar(scale);
-    return tree;
   };
 
   // Curated hero groves framing sightlines without obstructing Castle, Bridge, Tea Shop, or Arrival Meadow
@@ -258,13 +261,43 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
     [20, 34, 1.44, false],
   ];
 
+  const _treeMat = new THREE.Matrix4();
   treeSpecs.forEach(([x, z, sc, blossom], idx) => {
     const y = getGroundHeight(x, z);
-    const tree = buildFairytaleTree(idx + 1, sc, blossom);
-    tree.position.set(x, y - 0.35, z);
-    tree.rotation.y = (idx * 2.13) % (Math.PI * 2);
-    group.add(tree);
+    _pos.set(x, y - 0.35, z);
+    _euler.set(0, (idx * 2.13) % (Math.PI * 2), 0);
+    _quat.setFromEuler(_euler);
+    _scale.setScalar(sc);
+    _treeMat.compose(_pos, _quat, _scale);
+    buildFairytaleTree(idx + 1, _treeMat, blossom);
   });
+
+  // Merge all hero tree trunks, roots & branches into 1 single draw call!
+  const mergedBarkGeo = mergeGeometries(barkGeos, false);
+  barkGeos.forEach((g) => g.dispose());
+  if (mergedBarkGeo) {
+    const barkMesh = new THREE.Mesh(mergedBarkGeo, barkMat);
+    barkMesh.castShadow = !isMobile;
+    barkMesh.receiveShadow = !isMobile;
+    group.add(barkMesh);
+    disposables.push(mergedBarkGeo);
+  }
+
+  // Render ALL hero tree foliage & blossom bough sprays in just 2 InstancedMesh draw calls!
+  if (foliageMatrices.length > 0) {
+    const fInst = new THREE.InstancedMesh(sprayGeo, foliageCardMat, foliageMatrices.length);
+    foliageMatrices.forEach((m, i) => fInst.setMatrixAt(i, m));
+    fInst.instanceMatrix.needsUpdate = true;
+    fInst.computeBoundingSphere();
+    group.add(fInst);
+  }
+  if (blossomMatrices.length > 0) {
+    const bInst = new THREE.InstancedMesh(sprayGeo, blossomCardMat, blossomMatrices.length);
+    blossomMatrices.forEach((m, i) => bInst.setMatrixAt(i, m));
+    bInst.instanceMatrix.needsUpdate = true;
+    bInst.computeBoundingSphere();
+    group.add(bInst);
+  }
 
   // Storybook misty valley pine/cypress spires along distant horizon ridges (framing the castle!)
   const dummy = new THREE.Object3D();
@@ -296,7 +329,7 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
   disposables.push(pineMat, pineLayerGeo);
 
   // Distant forested hillside silhouettes using LAYERED CUTOUT CARDS (zero green balls!)
-  const distTreeCount = 150;
+  const distTreeCount = isMobile ? 72 : 112;
   const distCrownMat = new THREE.MeshStandardMaterial({
     map: textures.foliageCardMap,
     alphaTest: 0.35,
@@ -362,7 +395,7 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
   disposables.push(distCrownMat, distSprayGeo, distTrunkGeo);
 
   // 2. SIGNATURE DETAILED 6-PETAL CUPPED WHITE FLOWERS (proper petals, golden centers, curved stems & basal leaves!)
-  const maxFlowers = 1280;
+  const maxFlowers = isMobile ? 520 : 820;
   const petalShape = new THREE.Shape();
   petalShape.moveTo(0, 0);
   petalShape.bezierCurveTo(0.055, 0.04, 0.075, 0.13, 0.025, 0.195);
@@ -525,7 +558,7 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
   disposables.push(flowerHeadGeo, flowerHeadMat, centerGeo, centerMat, stemGeo, stemMat, basalLeafGeo);
 
   // 3. Crossed Painterly Arched GRASS TUFT Cutout Clusters (lush soft meadow texture!)
-  const grassCount = 920;
+  const grassCount = isMobile ? 380 : 640;
   const tuftGeo = new THREE.PlaneGeometry(0.95, 0.65);
   tuftGeo.translate(0, 0.3, 0);
   const tuftMat = new THREE.MeshStandardMaterial({
@@ -604,16 +637,22 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
     [-23.5, -33.0, 1.5], [16.5, -10.2, 1.05], [24.2, -10.8, 1.15],
     [-4.8, 18.2, 0.95], [4.6, 18.4, 0.95], [-10.5, 14.5, 1.1],
   ];
+  const fernInst = new THREE.InstancedMesh(fernGeo, fernMat, fernCenters.length * 5);
+  let fnIdx = 0;
   fernCenters.forEach(([fx, fz, fScale]) => {
     const fy = getGroundHeight(fx, fz);
     for (let k = 0; k < 5; k++) {
-      const f = new THREE.Mesh(fernGeo, fernMat);
-      f.position.set(fx, fy - 0.02, fz);
-      f.rotation.set(0.68, (k / 5) * Math.PI * 2, 0);
-      f.scale.setScalar(fScale * (0.85 + (k % 2) * 0.22));
-      group.add(f);
+      dummy.position.set(fx, fy - 0.02, fz);
+      dummy.rotation.set(0.68, (k / 5) * Math.PI * 2, 0);
+      dummy.scale.setScalar(fScale * (0.85 + (k % 2) * 0.22));
+      dummy.updateMatrix();
+      fernInst.setMatrixAt(fnIdx++, dummy.matrix);
     }
   });
+  fernInst.count = fnIdx;
+  fernInst.instanceMatrix.needsUpdate = true;
+  fernInst.computeBoundingSphere();
+  group.add(fernInst);
   disposables.push(fernGeo, fernMat);
 
   // 5. Riverbank Lily Pads & White Water Lilies + Mossy Boulders
@@ -654,20 +693,24 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
     [-18.6, -15.8, 2.2, 1.9],
     [-28.8, -8.5, 2.1, 1.6],
   ];
+  const rockInst = new THREE.InstancedMesh(rockGeo, mossRockMat, rockSpots.length);
   rockSpots.forEach(([rx, rz, sx, sy], idx) => {
-    const r = new THREE.Mesh(rockGeo, mossRockMat);
     const ry = getGroundHeight(rx, rz);
-    r.position.set(rx, ry + sy * 0.25 - 0.35, rz);
-    r.scale.set(sx, sy, sx * (0.85 + (idx % 3) * 0.14));
-    r.rotation.set(idx * 0.4, idx * 1.1, idx * 0.25);
-    r.castShadow = true;
-    r.receiveShadow = true;
-    group.add(r);
+    dummy.position.set(rx, ry + sy * 0.25 - 0.35, rz);
+    dummy.scale.set(sx, sy, sx * (0.85 + (idx % 3) * 0.14));
+    dummy.rotation.set(idx * 0.4, idx * 1.1, idx * 0.25);
+    dummy.updateMatrix();
+    rockInst.setMatrixAt(idx, dummy.matrix);
   });
+  rockInst.instanceMatrix.needsUpdate = true;
+  rockInst.computeBoundingSphere();
+  rockInst.castShadow = !isMobile;
+  rockInst.receiveShadow = !isMobile;
+  group.add(rockInst);
   disposables.push(rockGeo);
 
   // 6. Drifting White Blossom Petals & Serene Fireflies
-  const petalCount = 150;
+  const petalCount = isMobile ? 54 : 96;
   const pArr = new Float32Array(petalCount * 3);
   const pSeeds = new Float32Array(petalCount);
   for (let i = 0; i < petalCount; i++) {
@@ -688,7 +731,7 @@ export function createFlora(textures: KingdomTextures): FloraSystem {
   });
   const petalPoints = new THREE.Points(petalGeo, petalMat);
 
-  const ffCount = 90;
+  const ffCount = isMobile ? 34 : 62;
   const ffArr = new Float32Array(ffCount * 3);
   const ffSeeds = new Float32Array(ffCount);
   for (let i = 0; i < ffCount; i++) {

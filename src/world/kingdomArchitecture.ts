@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { getGroundHeight, CASTLE_POS, WATER_LEVEL } from './terrainMath';
 import { KingdomTextures } from './textures';
 
@@ -17,23 +18,21 @@ export interface ArchitectureSystem {
  * - Expansive layered distant fairytale mountain peaks framing the horizon
  * - Delicate golden shepherd-hook pathway lanterns guiding toward every secret clearing
  */
-export function createKingdomArchitecture(textures: KingdomTextures): ArchitectureSystem {
+export function createKingdomArchitecture(textures: KingdomTextures, isMobile = false): ArchitectureSystem {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
   // Shared calibrated PBR architectural materials
   const stoneMat = new THREE.MeshStandardMaterial({
     map: textures.stoneMap,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.1,
+    ...(isMobile ? {} : { bumpMap: textures.stoneBump, bumpScale: 0.1 }),
     roughness: 0.8,
     metalness: 0.04,
     color: 0xe6dacd,
   });
   const castleWallMat = new THREE.MeshStandardMaterial({
     map: textures.stoneMap,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.08,
+    ...(isMobile ? {} : { bumpMap: textures.stoneBump, bumpScale: 0.08 }),
     roughness: 0.72,
     metalness: 0.04,
     color: 0xf6e2da, // warm rose-kissed ivory limestone
@@ -59,12 +58,10 @@ export function createKingdomArchitecture(textures: KingdomTextures): Architectu
     roughness: 0.84,
     metalness: 0.0,
   });
-  const marbleMat = new THREE.MeshPhysicalMaterial({
+  const marbleMat = new THREE.MeshStandardMaterial({
     color: 0xf7f2eb,
     roughness: 0.24,
-    metalness: 0.02,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.25,
+    metalness: 0.06,
   });
   const winGlowMat = new THREE.MeshStandardMaterial({
     color: 0xffe4a0,
@@ -98,15 +95,14 @@ export function createKingdomArchitecture(textures: KingdomTextures): Architectu
     roughness: 0.96,
     metalness: 0.0,
   });
-  const waterGlowMat = new THREE.MeshPhysicalMaterial({
+  const waterGlowMat = new THREE.MeshStandardMaterial({
     color: 0x69c7d8,
     emissive: 0x2e758a,
     emissiveIntensity: 0.35,
-    roughness: 0.12,
-    metalness: 0.05,
+    roughness: 0.14,
+    metalness: 0.1,
     transparent: true,
     opacity: 0.86,
-    clearcoat: 1.0,
   });
 
   disposables.push(
@@ -328,10 +324,136 @@ export function createKingdomArchitecture(textures: KingdomTextures): Architectu
   basin.castShadow = true;
   basin.receiveShadow = true;
 
-  // Lower glowing enchanted crystalline pool water
-  const poolWater = new THREE.Mesh(new THREE.CircleGeometry(2.24, 28), waterGlowMat);
+  // Lower fountain pool water surface with real concentric jet ripples, dancing caustics,
+  // frothy aerated splash rings, and sky/sun/moon Fresnel reflections (zero extra draw calls!)
+  const jetImpactRadius = 1.88;
+  const jetCount = 8;
+  const fountainWaterUniforms = {
+    uTime: { value: 0 },
+    uShallow: { value: new THREE.Color('#66cbd6') },
+    uDeep: { value: new THREE.Color('#1d657c') },
+    uSkyReflect: { value: new THREE.Color('#e4b9da') },
+    uSunColor: { value: new THREE.Color('#ffe8c4') },
+    uNightFactor: { value: 0 },
+  };
+  const makePoolShader = (isMainPool: boolean, impactR: number) =>
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        ...fountainWaterUniforms,
+        uIsMain: { value: isMainPool ? 1.0 : 0.0 },
+        uImpactR: { value: impactR },
+      },
+      vertexShader: `
+        uniform float uTime;
+        varying vec2 vLocal;
+        varying vec3 vWorldPos;
+        void main() {
+          vec3 p = position;
+          vLocal = p.xy;
+          float r = length(p.xy);
+          float ang = atan(p.y, p.x);
+          // Delicate concentric surface waves driven by falling water
+          float wave = sin(r * 16.0 - uTime * 6.5) * 0.008 + sin(ang * 8.0 + uTime * 3.0) * 0.003;
+          p.z += wave;
+          vec4 wp = modelMatrix * vec4(p, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uShallow;
+        uniform vec3 uDeep;
+        uniform vec3 uSkyReflect;
+        uniform vec3 uSunColor;
+        uniform float uNightFactor;
+        uniform float uIsMain;
+        uniform float uImpactR;
+        varying vec2 vLocal;
+        varying vec3 vWorldPos;
+
+        void main() {
+          vec2 p = vLocal;
+          float r = length(p);
+          float ang = atan(p.y, p.x);
+
+          // Fast analytic caustic interference + concentric expanding rings from central overflow
+          float ring1 = sin(r * 18.0 - uTime * 7.2);
+          float ring2 = sin(r * 31.0 - uTime * 10.4 + sin(ang * 8.0) * 0.45);
+          float caustic = smoothstep(0.32, 0.92,
+            0.5 + 0.25 * sin(p.x * 11.0 + uTime * 2.4 + cos(p.y * 9.0 - uTime * 1.9))
+                + 0.25 * cos(p.y * 12.5 - uTime * 2.8 + sin(p.x * 8.5 + uTime * 2.1))
+          );
+
+          // Exact splash ripples & aerated white foam rings beneath the 8 pouring water arcs
+          float jetSplash = 0.0;
+          float jetWave = 0.0;
+          if (uIsMain > 0.5) {
+            float sector = mod(ang + 6.2831853 + 0.392699, 0.785398) - 0.392699;
+            vec2 nearest = vec2(cos(sector), sin(sector)) * r;
+            float dJet = length(nearest - vec2(uImpactR, 0.0));
+            jetSplash = exp(-dJet * dJet * 22.0) * (0.72 + 0.28 * sin(uTime * 13.0 + ang * 8.0));
+            jetWave = sin(dJet * 34.0 - uTime * 11.5) * exp(-dJet * 3.8);
+          }
+
+          // Center overflow curtain foam ring
+          float curtainR = uIsMain > 0.5 ? 1.18 : 0.48;
+          float dCurtain = abs(r - curtainR);
+          float curtainFoam = exp(-dCurtain * dCurtain * 38.0) * (0.55 + 0.45 * sin(ang * 14.0 + uTime * 5.2));
+
+          // Subtle perturbed normal for crisp sky Fresnel reflection & sun/moon glints
+          float nx = cos(ang) * (ring1 * 0.09 + ring2 * 0.05) + jetWave * 0.22;
+          float ny = sin(ang) * (ring1 * 0.09 + ring2 * 0.05) + jetWave * 0.22;
+          vec3 n = normalize(vec3(nx, 1.0, ny));
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 2.6);
+
+          float depthT = smoothstep(0.25, uIsMain > 0.5 ? 2.1 : 1.05, r);
+          vec3 col = mix(uDeep, uShallow, depthT);
+          // Warm turquoise caustic pool floor shimmer
+          col += vec3(0.22, 0.48, 0.52) * caustic * (0.34 - uNightFactor * 0.14);
+          // Luminous sky/dusk reflection
+          col = mix(col, uSkyReflect, clamp(fresnel * 0.68 + 0.14, 0.0, 0.8));
+
+          // Dancing specular water sparkles
+          vec3 lightDir = normalize(vec3(-0.35, 0.72, -0.55));
+          vec3 halfV = normalize(lightDir + viewDir);
+          float spec = pow(max(dot(n, halfV), 0.0), 72.0) * (1.15 - uNightFactor * 0.35);
+          col += uSunColor * spec;
+
+          // Aerated bright frothy white foam around splash sites, overflow curtain & rim lap
+          float rimLap = smoothstep(uIsMain > 0.5 ? 2.02 : 0.96, uIsMain > 0.5 ? 2.24 : 1.15, r) * 0.32;
+          float foam = clamp(jetSplash * 0.92 + curtainFoam * 0.65 + rimLap, 0.0, 0.95);
+          vec3 foamCol = mix(vec3(0.95, 0.99, 1.0), vec3(0.72, 0.84, 0.96), uNightFactor * 0.7);
+          col = mix(col, foamCol, foam);
+
+          float alpha = clamp(0.76 + foam * 0.22 + fresnel * 0.14, 0.72, 0.96);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+  const poolWaterMat = makePoolShader(true, jetImpactRadius);
+  const chaliceWaterMat = makePoolShader(false, 0.52);
+  disposables.push(poolWaterMat, chaliceWaterMat);
+
+  const poolWater = new THREE.Mesh(new THREE.CircleGeometry(2.24, isMobile ? 28 : 40), poolWaterMat);
   poolWater.rotation.x = -Math.PI / 2;
-  poolWater.position.y = 0.76;
+  poolWater.position.y = 0.78;
+  poolWater.renderOrder = 2;
+
+  // Water discs inside middle & upper sculpted marble chalices
+  const midWater = new THREE.Mesh(new THREE.CircleGeometry(1.16, isMobile ? 22 : 30), chaliceWaterMat);
+  midWater.rotation.x = -Math.PI / 2;
+  midWater.position.y = 2.02;
+  midWater.renderOrder = 2;
+
+  const topWater = new THREE.Mesh(new THREE.CircleGeometry(0.56, isMobile ? 16 : 24), chaliceWaterMat);
+  topWater.rotation.x = -Math.PI / 2;
+  topWater.position.y = 3.0;
+  topWater.renderOrder = 2;
 
   // Sculpted central ornate pedestal + middle & upper chalices
   const pedGeo = new THREE.LatheGeometry([
@@ -347,42 +469,235 @@ export function createKingdomArchitecture(textures: KingdomTextures): Architectu
     new THREE.Vector2(0.56, 2.86),
     new THREE.Vector2(0.18, 2.68),
     new THREE.Vector2(0.0, 3.15),
-  ], 26);
+  ], isMobile ? 22 : 28);
   const ped = new THREE.Mesh(pedGeo, marbleMat);
   ped.position.y = 0.2;
-  ped.castShadow = true;
+  ped.castShadow = !isMobile;
   const finialPearl = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 10), lanternOrbMat);
   finialPearl.position.y = 3.45;
-  fountainGroup.add(basin, poolWater, ped, finialPearl);
+  fountainGroup.add(basin, poolWater, midWater, topWater, ped, finialPearl);
   disposables.push(basinGeo, pedGeo);
 
-  // 8 animated glowing arcing crystal water jets pouring down into the enchanted pool
-  const jetMeshes: THREE.Mesh[] = [];
-  const jetMat = new THREE.MeshBasicMaterial({
-    color: 0xdff8ff,
-    transparent: true,
-    opacity: 0.62,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  disposables.push(jetMat);
-  for (let j = 0; j < 8; j++) {
-    const ang = (j / 8) * Math.PI * 2;
-    const jCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(Math.cos(ang) * 0.42, 2.95, Math.sin(ang) * 0.42),
-      new THREE.Vector3(Math.cos(ang) * 1.15, 2.65, Math.sin(ang) * 1.15),
-      new THREE.Vector3(Math.cos(ang) * 1.75, 1.65, Math.sin(ang) * 1.75),
-      new THREE.Vector3(Math.cos(ang) * 1.95, 0.72, Math.sin(ang) * 1.95),
+  // Flowing crystal stream shader (fast UV-scrolling liquid streaks, bubbles & sunlit glints!)
+  const makeFlowShader = (speed: number, density: number, baseAlpha: number) =>
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: fountainWaterUniforms.uTime,
+        uNightFactor: fountainWaterUniforms.uNightFactor,
+        uSunColor: fountainWaterUniforms.uSunColor,
+        uSpeed: { value: speed },
+        uDensity: { value: density },
+        uBaseAlpha: { value: baseAlpha },
+      },
+      vertexShader: `
+        uniform float uTime;
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          vec3 p = position;
+          // Subtle living pressure pulse rippling along each falling stream
+          float flutter = sin(uv.x * 16.0 - uTime * 11.5) * 0.012;
+          p += normal * flutter * sin(uv.x * 3.14159);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uNightFactor;
+        uniform vec3 uSunColor;
+        uniform float uSpeed;
+        uniform float uDensity;
+        uniform float uBaseAlpha;
+        varying vec2 vUv;
+
+        void main() {
+          // Scroll DOWNWARD continuously along tube U (0 at spout -> 1 at splash!)
+          float s1 = sin((vUv.x * uDensity - uTime * uSpeed) * 6.28318 + sin(vUv.y * 12.0 + uTime * 2.5) * 0.6);
+          float s2 = sin((vUv.x * (uDensity * 1.9) - uTime * (uSpeed * 1.48)) * 6.28318 + vUv.y * 24.0);
+          float streak = smoothstep(-0.15, 0.85, s1 * 0.62 + s2 * 0.38);
+
+          // Aerated bright foam intensifies near spout exit & splash landing
+          float endFoam = smoothstep(0.18, 0.0, vUv.x) * 0.45 + smoothstep(0.72, 1.0, vUv.x) * 0.65;
+          float core = clamp(streak * 0.72 + endFoam, 0.0, 1.0);
+
+          vec3 aqua = mix(vec3(0.56, 0.88, 0.96), vec3(0.35, 0.56, 0.74), uNightFactor * 0.55);
+          vec3 foam = mix(vec3(0.96, 0.99, 1.0), vec3(0.8, 0.9, 1.0), uNightFactor * 0.45);
+          vec3 col = mix(aqua, foam, core) + uSunColor * pow(max(streak, 0.0), 4.0) * 0.28;
+
+          float edgeFade = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
+          float alpha = clamp((uBaseAlpha + core * 0.42) * edgeFade, 0.0, 0.9);
+          if (alpha < 0.02) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+  const jetFlowMat = makeFlowShader(2.4, 3.2, 0.42);
+  const crownFlowMat = makeFlowShader(2.8, 2.6, 0.38);
+  disposables.push(jetFlowMat, crownFlowMat);
+
+  // Batch ALL 8 main royal parabolic jets into 1 single draw call!
+  const mainJetGeos: THREE.BufferGeometry[] = [];
+  const upperArcGeos: THREE.BufferGeometry[] = [];
+  const jetNozzles: Array<{ x: number; z: number; ang: number }> = [];
+
+  for (let j = 0; j < jetCount; j++) {
+    const ang = (j / jetCount) * Math.PI * 2;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    jetNozzles.push({ x: ca * jetImpactRadius, z: sa * jetImpactRadius, ang });
+
+    // Lower parabolic pouring arc: middle chalice rim -> lower pool basin
+    const lowerCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(ca * 1.15, 2.04, sa * 1.15),
+      new THREE.Vector3(ca * 1.48, 2.16, sa * 1.48),
+      new THREE.Vector3(ca * 1.76, 1.62, sa * 1.76),
+      new THREE.Vector3(ca * jetImpactRadius, 0.74, sa * jetImpactRadius),
     ]);
-    const jGeo = new THREE.TubeGeometry(jCurve, 14, 0.042, 6, false);
-    const jet = new THREE.Mesh(jGeo, jetMat);
-    fountainGroup.add(jet);
-    jetMeshes.push(jet);
-    disposables.push(jGeo);
+    const lj = new THREE.TubeGeometry(lowerCurve, isMobile ? 12 : 16, 0.044, isMobile ? 5 : 7, false);
+    mainJetGeos.push(lj.index ? lj.toNonIndexed() : lj);
+
+    // Upper delicate crown fountain arcs: finial crown -> upper chalice -> middle chalice
+    const upperCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(ca * 0.14, 3.36, sa * 0.14),
+      new THREE.Vector3(ca * 0.34, 3.68, sa * 0.34),
+      new THREE.Vector3(ca * 0.48, 3.38, sa * 0.48),
+      new THREE.Vector3(ca * 0.5, 2.98, sa * 0.5),
+    ]);
+    const uj = new THREE.TubeGeometry(upperCurve, isMobile ? 9 : 12, 0.025, 5, false);
+    upperArcGeos.push(uj.index ? uj.toNonIndexed() : uj);
   }
-  const fLight = new THREE.PointLight(0x88e6f5, 1.05, 11, 1.6);
+
+  const mergedMainJets = mergeGeometries(mainJetGeos, false);
+  mainJetGeos.forEach((g) => g.dispose());
+  if (mergedMainJets) {
+    const jetsMesh = new THREE.Mesh(mergedMainJets, jetFlowMat);
+    jetsMesh.renderOrder = 3;
+    fountainGroup.add(jetsMesh);
+    disposables.push(mergedMainJets);
+  }
+
+  const mergedUpperArcs = mergeGeometries(upperArcGeos, false);
+  upperArcGeos.forEach((g) => g.dispose());
+  if (mergedUpperArcs) {
+    const crownMesh = new THREE.Mesh(mergedUpperArcs, crownFlowMat);
+    crownMesh.renderOrder = 3;
+    fountainGroup.add(crownMesh);
+    disposables.push(mergedUpperArcs);
+  }
+
+  // Translucent silky overflowing water veil curtains spilling over upper & middle chalice lips (2 draw calls!)
+  const makeVeilShader = () =>
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: fountainWaterUniforms.uTime,
+        uNightFactor: fountainWaterUniforms.uNightFactor,
+      },
+      vertexShader: `
+        uniform float uTime;
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          vec3 p = position;
+          float ripple = sin(uv.x * 37.699 + uTime * 3.8) * 0.015 * (1.0 - uv.y);
+          p.x += normal.x * ripple;
+          p.z += normal.z * ripple;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uNightFactor;
+        varying vec2 vUv;
+        void main() {
+          // Lacy downward-rushing vertical water curtain streaks
+          float col1 = sin(vUv.x * 75.398 + sin(vUv.y * 8.0 + uTime * 5.2) * 0.8);
+          float fall = sin((vUv.y * 6.0 + uTime * 3.6) * 6.28318);
+          float sheet = smoothstep(-0.35, 0.85, col1 * 0.58 + fall * 0.42);
+          float topLip = smoothstep(0.75, 1.0, vUv.y);
+          float botFoam = smoothstep(0.32, 0.0, vUv.y);
+          float mask = clamp(sheet * 0.72 + topLip * 0.4 + botFoam * 0.58, 0.0, 1.0);
+
+          vec3 c = mix(vec3(0.62, 0.9, 0.97), vec3(0.96, 0.99, 1.0), mask);
+          c = mix(c, vec3(0.62, 0.78, 0.94), uNightFactor * 0.45);
+          float alpha = mask * (0.28 + botFoam * 0.32) * smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+          if (alpha < 0.02) discard;
+          gl_FragColor = vec4(c, alpha);
+        }
+      `,
+    });
+  const veilMat = makeVeilShader();
+  disposables.push(veilMat);
+
+  // Upper chalice spill veil -> middle chalice
+  const upperVeilGeo = new THREE.CylinderGeometry(0.66, 0.82, 0.98, isMobile ? 22 : 30, 6, true);
+  const upperVeil = new THREE.Mesh(upperVeilGeo, veilMat);
+  upperVeil.position.y = 2.55;
+  upperVeil.renderOrder = 3;
+
+  // Middle chalice gentle curtain veil -> lower pool basin
+  const midVeilGeo = new THREE.CylinderGeometry(1.22, 1.38, 1.24, isMobile ? 26 : 36, 6, true);
+  const midVeil = new THREE.Mesh(midVeilGeo, veilMat);
+  midVeil.position.y = 1.44;
+  midVeil.renderOrder = 3;
+  fountainGroup.add(upperVeil, midVeil);
+  disposables.push(upperVeilGeo, midVeilGeo);
+
+  // Animated ballistic water droplet spray (1 single Points draw call!)
+  const dropCount = isMobile ? 72 : 136;
+  const dropPositions = new Float32Array(dropCount * 3);
+  const dropSeeds = new Float32Array(dropCount * 4); // [phase, originIdx, speedScale, radJitter]
+  for (let i = 0; i < dropCount; i++) {
+    dropSeeds[i * 4] = Math.random();
+    dropSeeds[i * 4 + 1] = i % 10; // 0..7 = 8 pool splash impacts, 8..9 = central upper crown spray
+    dropSeeds[i * 4 + 2] = 0.72 + Math.random() * 0.56;
+    dropSeeds[i * 4 + 3] = (Math.random() - 0.5) * 0.34;
+  }
+  const dropGeo = new THREE.BufferGeometry();
+  dropGeo.setAttribute('position', new THREE.BufferAttribute(dropPositions, 3));
+  const dropMat = new THREE.PointsMaterial({
+    map: textures.flowerPetal,
+    color: 0xf4fbff,
+    size: isMobile ? 0.14 : 0.13,
+    transparent: true,
+    opacity: 0.82,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const dropPoints = new THREE.Points(dropGeo, dropMat);
+  dropPoints.renderOrder = 4;
+  fountainGroup.add(dropPoints);
+  disposables.push(dropGeo, dropMat);
+
+  // Subtle cool mist wisps floating right above the splash ring
+  const fMistSprites: Array<{ sp: THREE.Sprite; ang: number; phase: number; r: number }> = [];
+  const fMistCount = isMobile ? 4 : 6;
+  for (let m = 0; m < fMistCount; m++) {
+    const sMat = new THREE.SpriteMaterial({
+      map: textures.mistPuff,
+      color: 0xeaf8ff,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    const sp = new THREE.Sprite(sMat);
+    const ang = (m / fMistCount) * Math.PI * 2;
+    const r = 1.65;
+    sp.position.set(Math.cos(ang) * r, 0.92, Math.sin(ang) * r);
+    sp.scale.set(1.15, 0.65, 1);
+    fountainGroup.add(sp);
+    fMistSprites.push({ sp, ang, phase: m * 1.15, r });
+  }
+
+  const fLight = new THREE.PointLight(0x88e6f5, isMobile ? 0 : 1.05, 11, 1.6);
   fLight.position.set(0, 1.85, 0);
-  fountainGroup.add(fLight);
+  if (!isMobile) fountainGroup.add(fLight);
 
   // Delicate white-blossom planters circling the fountain plaza
   for (let p = 0; p < 4; p++) {
@@ -405,25 +720,29 @@ export function createKingdomArchitecture(textures: KingdomTextures): Architectu
   group.add(fountainGroup);
 
   // =====================================================================
-  // 4. EXPANSIVE DISTANT LAYERED FAIRYTALE MOUNTAIN PEAKS
+  // 4. EXPANSIVE DISTANT LAYERED FAIRYTALE MOUNTAIN PEAKS (1 InstancedMesh!)
   // =====================================================================
-  const mtnGroup = new THREE.Group();
   const peakGeo = new THREE.ConeGeometry(1.0, 1.0, 7);
   disposables.push(peakGeo);
-  for (let m = 0; m < 28; m++) {
-    const ang = (m / 28) * Math.PI * 2;
+  const peakCount = 28;
+  const peakInst = new THREE.InstancedMesh(peakGeo, mountainMat, peakCount);
+  const pDummy = new THREE.Object3D();
+  for (let m = 0; m < peakCount; m++) {
+    const ang = (m / peakCount) * Math.PI * 2;
     const rad = 122 + (m % 3) * 14;
     const mx = Math.cos(ang) * rad;
     const mz = Math.sin(ang) * rad - 12;
     const h = 34 + ((m * 17) % 28);
     const w = 22 + ((m * 13) % 16);
-    const peak = new THREE.Mesh(peakGeo, mountainMat);
-    peak.position.set(mx, WATER_LEVEL + h * 0.34, mz);
-    peak.scale.set(w, h, w * 0.85);
-    peak.rotation.y = m * 1.1;
-    mtnGroup.add(peak);
+    pDummy.position.set(mx, WATER_LEVEL + h * 0.34, mz);
+    pDummy.scale.set(w, h, w * 0.85);
+    pDummy.rotation.set(0, m * 1.1, 0);
+    pDummy.updateMatrix();
+    peakInst.setMatrixAt(m, pDummy.matrix);
   }
-  group.add(mtnGroup);
+  peakInst.instanceMatrix.needsUpdate = true;
+  peakInst.computeBoundingSphere();
+  group.add(peakInst);
 
   // =====================================================================
   // 5. GLOWING SECRET PATHWAY FAIRY LANTERNS
@@ -456,6 +775,18 @@ export function createKingdomArchitecture(textures: KingdomTextures): Architectu
   const mtnDay = new THREE.Color('#7c93ae');
   const mtnDusk = new THREE.Color('#6b538a');
   const mtnNight = new THREE.Color('#192242');
+  const fShallowDay = new THREE.Color('#5ec7d4');
+  const fShallowDusk = new THREE.Color('#80b4d8');
+  const fShallowNight = new THREE.Color('#27506e');
+  const fDeepDay = new THREE.Color('#1b627c');
+  const fDeepDusk = new THREE.Color('#244478');
+  const fDeepNight = new THREE.Color('#0c2138');
+  const fSkyDay = new THREE.Color('#d2ebfc');
+  const fSkyDusk = new THREE.Color('#ebaad6');
+  const fSkyNight = new THREE.Color('#20345e');
+  const fSunDay = new THREE.Color('#fff5d6');
+  const fSunDusk = new THREE.Color('#ffd6a5');
+  const fSunNight = new THREE.Color('#b6cff5');
 
   const update = (elapsed: number, blendGolden: number, blendNight: number) => {
     mountainMat.color.copy(mtnDay).lerp(mtnDusk, blendGolden).lerp(mtnNight, blendNight);
@@ -463,6 +794,54 @@ export function createKingdomArchitecture(textures: KingdomTextures): Architectu
     lanternOrbMat.emissiveIntensity = 0.65 + blendGolden * 0.55 + blendNight * 1.45;
     waterGlowMat.emissiveIntensity = 0.25 + blendGolden * 0.35 + blendNight * 0.65;
     fLight.intensity = 0.65 + blendGolden * 0.45 + blendNight * 1.05;
+
+    // Sync realistic fountain water shaders with live sky palette
+    fountainWaterUniforms.uTime.value = elapsed;
+    fountainWaterUniforms.uNightFactor.value = blendNight;
+    fountainWaterUniforms.uShallow.value.copy(fShallowDay).lerp(fShallowDusk, blendGolden).lerp(fShallowNight, blendNight);
+    fountainWaterUniforms.uDeep.value.copy(fDeepDay).lerp(fDeepDusk, blendGolden).lerp(fDeepNight, blendNight);
+    fountainWaterUniforms.uSkyReflect.value.copy(fSkyDay).lerp(fSkyDusk, blendGolden).lerp(fSkyNight, blendNight);
+    fountainWaterUniforms.uSunColor.value.copy(fSunDay).lerp(fSunDusk, blendGolden).lerp(fSunNight, blendNight);
+
+    // Ballistic splashing water droplets flying from each jet impact & upper spout
+    const dp = dropGeo.attributes.position.array as Float32Array;
+    for (let i = 0; i < dropCount; i++) {
+      const phase = dropSeeds[i * 4];
+      const oIdx = dropSeeds[i * 4 + 1];
+      const spd = dropSeeds[i * 4 + 2];
+      const jitter = dropSeeds[i * 4 + 3];
+      const t = (elapsed * spd * 1.35 + phase) % 1.0;
+
+      if (oIdx < 8) {
+        const nz = jetNozzles[oIdx];
+        const radial = Math.sin(t * Math.PI) * 0.28 + t * jitter * 0.65;
+        dp[i * 3] = nz.x + Math.cos(nz.ang + jitter * 1.8) * radial;
+        dp[i * 3 + 1] = 0.78 + Math.sin(t * Math.PI) * (0.32 + (i % 3) * 0.11);
+        dp[i * 3 + 2] = nz.z + Math.sin(nz.ang + jitter * 1.8) * radial;
+      } else {
+        const ang = (i * 2.399) + elapsed * 0.8;
+        const spread = 0.08 + t * (0.44 + Math.abs(jitter) * 0.35);
+        dp[i * 3] = Math.cos(ang) * spread;
+        dp[i * 3 + 1] = 3.42 + (t * 1.15 - t * t * 1.65) * 0.88;
+        dp[i * 3 + 2] = Math.sin(ang) * spread;
+      }
+    }
+    dropGeo.attributes.position.needsUpdate = true;
+    dropMat.opacity = 0.84 - blendNight * 0.25;
+
+    // Gentle cool mist hugging the fountain splash zone
+    fMistSprites.forEach((m) => {
+      const cyc = (elapsed * 0.42 + m.phase) % 1.0;
+      const dr = m.r + cyc * 0.25;
+      m.sp.position.set(
+        Math.cos(m.ang + elapsed * 0.14) * dr,
+        0.84 + cyc * 0.62,
+        Math.sin(m.ang + elapsed * 0.14) * dr
+      );
+      const s = 0.85 + cyc * 0.75;
+      m.sp.scale.set(s, s * 0.56, 1);
+      (m.sp.material as THREE.SpriteMaterial).opacity = Math.sin(cyc * Math.PI) * (0.24 - blendNight * 0.09);
+    });
 
     // Gentle cottage hearth smoke rising
     smokeSprites.forEach((s) => {
@@ -476,12 +855,6 @@ export function createKingdomArchitecture(textures: KingdomTextures): Architectu
       s.sp.scale.set(sc, sc * 0.9, 1);
       (s.sp.material as THREE.SpriteMaterial).opacity = Math.sin(cyc * Math.PI) * 0.32;
     });
-
-    // Subtle enchanted water jet pulse shimmer
-    jetMat.opacity = 0.48 + Math.sin(elapsed * 4.5) * 0.14;
-    jetMeshes.forEach((jm, i) => {
-      jm.scale.y = 0.97 + Math.sin(elapsed * 5.2 + i * 0.8) * 0.035;
-    });
   };
 
   return {
@@ -490,6 +863,7 @@ export function createKingdomArchitecture(textures: KingdomTextures): Architectu
     dispose: () => {
       disposables.forEach((d) => d.dispose());
       smokeSprites.forEach((s) => (s.sp.material as THREE.SpriteMaterial).dispose());
+      fMistSprites.forEach((m) => (m.sp.material as THREE.SpriteMaterial).dispose());
     },
   };
 }

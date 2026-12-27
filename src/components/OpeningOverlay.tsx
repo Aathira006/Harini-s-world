@@ -24,7 +24,7 @@ export function OpeningOverlay({ onEnter }: OpeningOverlayProps) {
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') onEnter();
       }}
-      aria-label="Enter Harini's Enchanted Kingdom"
+      aria-label="Enter"
       className="fixed inset-0 z-30 flex flex-col items-center justify-center cursor-pointer select-none px-6 text-center"
       style={{
         background:
@@ -32,18 +32,9 @@ export function OpeningOverlay({ onEnter }: OpeningOverlayProps) {
       }}
     >
       <div className="max-w-xl">
-        <p
-          className={`font-display italic text-2xl sm:text-4xl tracking-wide text-[#faf5ea] transition-opacity duration-1000 ${
-            phase >= 1 ? 'opacity-100' : 'opacity-0'
-          }`}
-          style={{ textShadow: '0 2px 18px rgba(10, 16, 14, 0.72)' }}
-        >
-          A little world... I secretly made for you.
-        </p>
-
         <h1
-          className={`mt-5 font-script text-5xl sm:text-7xl text-[#fff8e8] transition-all duration-1000 ${
-            phase >= 2 ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
+          className={`font-script text-5xl sm:text-7xl text-[#fff8e8] transition-all duration-1000 ${
+            phase >= 1 ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
           }`}
           style={{ textShadow: '0 3px 22px rgba(10, 16, 14, 0.75)' }}
         >

@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import gsap from 'gsap';
 import {
   getGroundHeight,
@@ -63,10 +62,12 @@ export class KingdomEngine {
   private terrainMesh: THREE.Mesh;
 
   private isSoftwareGl: boolean;
+  private isMobile: boolean;
   private frameId = 0;
   private disposed = false;
   private clock = new THREE.Clock();
   private elapsed = 0;
+  private nearbyCheckTimer = 0;
 
   // Player state
   private playerPos = new THREE.Vector3(MEADOW_START.x, 1.5, MEADOW_START.z);
@@ -137,16 +138,22 @@ export class KingdomEngine {
       }
     })();
 
+    this.isMobile =
+      /Mobi|Android|iPhone|iPad|iPod|Opera Mini|IEMobile/i.test(navigator.userAgent) ||
+      window.innerWidth < 820;
+
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobile,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl || this.isMobile ? 1 : Math.min(window.devicePixelRatio, 1.35)
+    );
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isMobile;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -170,19 +177,14 @@ export class KingdomEngine {
     const aspect = (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(56, aspect, 0.12, 320);
 
-    // Zero-dependency RoomEnvironment IBL reflections
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
-
-    // Balanced lighting rig (warm sunlight / cool moonlight key + sky/ground hemisphere fill)
-    this.hemiLight = new THREE.HemisphereLight('#b6dcf4', '#4a6e3d', 0.72);
+    // Balanced painterly lighting rig (fast zero-IBL hemisphere fill + crisp key sunlight)
+    this.hemiLight = new THREE.HemisphereLight('#b6dcf4', '#4a6e3d', 0.92);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight('#fff2d1', 2.05);
     this.sunLight.position.set(38, 42, -32);
-    this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.castShadow = !this.isSoftwareGl && !this.isMobile;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.left = -46;
     this.sunLight.shadow.camera.right = 46;
     this.sunLight.shadow.camera.top = 46;
@@ -193,13 +195,13 @@ export class KingdomEngine {
     this.sunLight.shadow.normalBias = 0.04;
     this.scene.add(this.sunLight);
 
-    // Build all procedural assets & world modules
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    // Build all procedural assets & world modules (optimized geometry & lights on mobile phones!)
+    const maxAniso = this.isMobile ? 2 : Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     this.textures = createKingdomTextures(maxAniso);
     this.terrainMesh = this.buildTerrain();
     this.scene.add(this.terrainMesh);
 
-    this.skyWater = createSkyAndWater(this.textures);
+    this.skyWater = createSkyAndWater(this.textures, this.isMobile);
     this.scene.add(
       this.skyWater.skyMesh,
       this.skyWater.moonGlow,
@@ -209,16 +211,16 @@ export class KingdomEngine {
       this.skyWater.foamParticles
     );
 
-    this.flora = createFlora(this.textures);
+    this.flora = createFlora(this.textures, this.isMobile);
     this.scene.add(this.flora.group, this.flora.petalPoints, this.flora.fireflyPoints);
 
-    this.landmarks = createLandmarks(this.textures);
+    this.landmarks = createLandmarks(this.textures, this.isMobile);
     this.scene.add(this.landmarks.group);
 
-    this.architecture = createKingdomArchitecture(this.textures);
+    this.architecture = createKingdomArchitecture(this.textures, this.isMobile);
     this.scene.add(this.architecture.group);
 
-    this.creatures = createCreaturesAndButterflies(this.textures);
+    this.creatures = createCreaturesAndButterflies(this.textures, this.isMobile);
     this.scene.add(this.creatures.group);
 
     this.audio = new KingdomAudio();
@@ -236,7 +238,7 @@ export class KingdomEngine {
 
   private buildTerrain(): THREE.Mesh {
     const size = WORLD_RADIUS * 2.2;
-    const segs = 164;
+    const segs = this.isMobile ? 96 : 148;
     const geo = new THREE.PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
 
@@ -295,14 +297,13 @@ export class KingdomEngine {
 
     const mat = new THREE.MeshStandardMaterial({
       map: this.textures.grassMap,
-      bumpMap: this.textures.grassBump,
-      bumpScale: 0.08,
+      ...(this.isMobile ? {} : { bumpMap: this.textures.grassBump, bumpScale: 0.08 }),
       vertexColors: true,
       roughness: 0.92,
       metalness: 0.0,
     });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
+    mesh.receiveShadow = !this.isMobile;
     return mesh;
   }
 
@@ -643,12 +644,16 @@ export class KingdomEngine {
       const riverDist = getRiverDistance(this.playerPos.x, this.playerPos.z);
       this.audio.updateEnvironment(1 - THREE.MathUtils.clamp((riverDist - 2) / 16, 0, 1), this.blendNight > 0.48);
 
-      // Update gentle contextual prompt
-      const nearby = this.findNearestPrompt();
-      const nid = nearby ? nearby.id : null;
-      if (nid !== this.lastNearbyId) {
-        this.lastNearbyId = nid;
-        this.callbacks.onNearbyChange(nearby);
+      // Update gentle contextual prompt (throttled cleanly for zero mobile overhead)
+      this.nearbyCheckTimer -= dt;
+      if (this.nearbyCheckTimer <= 0) {
+        this.nearbyCheckTimer = 0.14;
+        const nearby = this.findNearestPrompt();
+        const nid = nearby ? nearby.id : null;
+        if (nid !== this.lastNearbyId) {
+          this.lastNearbyId = nid;
+          this.callbacks.onNearbyChange(nearby);
+        }
       }
 
       this.renderer.render(this.scene, this.camera);
@@ -684,8 +689,8 @@ export class KingdomEngine {
     this.hemiLight.color.copy(this._hemiSkyDay).lerp(this._hemiSkyGold, this.blendGolden).lerp(this._hemiSkyNight, this.blendNight);
     this.hemiLight.groundColor.copy(this._hemiGndDay).lerp(this._hemiGndGold, this.blendGolden).lerp(this._hemiGndNight, this.blendNight);
     this.hemiLight.intensity = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(0.76, 0.88, this.blendGolden),
-      0.36,
+      THREE.MathUtils.lerp(0.96, 1.08, this.blendGolden),
+      0.52,
       this.blendNight
     );
 

@@ -16,9 +16,9 @@ export interface SkyWaterSystem {
   dispose: () => void;
 }
 
-export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
-  // 1. Dynamic Atmospheric Sky Dome (Day / Golden Hour / Deep Moonlit Night)
-  const skyGeo = new THREE.SphereGeometry(220, 42, 30);
+export function createSkyAndWater(textures: KingdomTextures, isMobile = false): SkyWaterSystem {
+  // 1. Dynamic Atmospheric Sky Dome (Day / Enchanted Dusk / Deep Moonlit Night)
+  const skyGeo = new THREE.SphereGeometry(220, isMobile ? 28 : 40, isMobile ? 18 : 28);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -71,11 +71,11 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
 
       float fbm(vec2 p) {
         float v = 0.0;
-        float amp = 0.5;
-        for (int i = 0; i < 4; i++) {
+        float amp = 0.52;
+        for (int i = 0; i < 3; i++) {
           v += amp * noise(p);
-          p *= 2.07;
-          amp *= 0.5;
+          p *= 2.08;
+          amp *= 0.48;
         }
         return v;
       }
@@ -105,8 +105,8 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
           cloudUv.x += uTime * 0.008;
           cloudUv.y += uTime * 0.003;
           float c = fbm(cloudUv);
-          float cSunSample = fbm(cloudUv + normalize(uSunDir).xz * 0.085);
-          float cRim = clamp((c - cSunSample) * 4.5 + 0.45, 0.0, 1.0);
+          float cSunSample = noise(cloudUv + normalize(uSunDir).xz * 0.085) * 0.55 + 0.22;
+          float cRim = clamp((c - cSunSample) * 3.8 + 0.45, 0.0, 1.0);
           float cMask = smoothstep(0.42, 0.72, c) * smoothstep(0.02, 0.16, dir.y);
           // Warm creamy peach-gold sunlit cloud faces contrasting with dreamy lilac-violet undersides!
           vec3 cloudLitDay = mix(vec3(1.0, 0.96, 0.88), vec3(1.0, 0.82, 0.62), smoothstep(0.2, 0.9, cRim));
@@ -131,7 +131,7 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
   moonGlow.position.copy(new THREE.Vector3(-0.38, 0.46, -0.80).normalize().multiplyScalar(195));
 
   // 2. Natural Starfield
-  const starCount = 1150;
+  const starCount = isMobile ? 520 : 1050;
   const starPositions = new Float32Array(starCount * 3);
   const starSizes = new Float32Array(starCount);
   const starPhases = new Float32Array(starCount);
@@ -198,7 +198,7 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
   const cloudsGroup = new THREE.Group();
 
   // 3. Winding Crystal Reflective River Ribbon
-  const riverSegs = 96;
+  const riverSegs = isMobile ? 56 : 88;
   const xMin = -30;
   const xMax = 80;
   const positions: number[] = [];
@@ -267,38 +267,45 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
       varying float vFogDepth;
 
       float ripple(vec2 p) {
-        float w1 = sin(p.x * 2.9 - uTime * 1.9 + sin(p.y * 2.0 + uTime * 0.6));
-        float w2 = cos(p.y * 4.1 + p.x * 1.5 - uTime * 1.4);
-        float w3 = sin((p.x - p.y) * 5.6 - uTime * 2.5);
-        return (w1 + w2 * 0.72 + w3 * 0.35) * 0.5;
+        float w1 = sin(p.x * 2.7 - uTime * 2.3 + sin(p.y * 2.2 + uTime * 0.7));
+        float w2 = cos(p.y * 4.4 + p.x * 1.4 - uTime * 1.9);
+        float w3 = sin((p.x * 1.3 - p.y) * 5.2 - uTime * 3.1);
+        return (w1 + w2 * 0.74 + w3 * 0.42) * 0.48;
       }
 
       void main() {
         float edgeDist = min(vUv.y, 1.0 - vUv.y);
         vec2 wp = vWorldPos.xz;
         float e = 0.085;
-        float h0 = ripple(wp * 0.75);
-        float hx = ripple((wp + vec2(e, 0.0)) * 0.75);
-        float hz = ripple((wp + vec2(0.0, e)) * 0.75);
-        vec3 n = normalize(vec3((h0 - hx) * 0.42, 1.0, (h0 - hz) * 0.42));
+        float h0 = ripple(wp * 0.78);
+        float hx = ripple((wp + vec2(e, 0.0)) * 0.78);
+        float hz = ripple((wp + vec2(0.0, e)) * 0.78);
+        vec3 n = normalize(vec3((h0 - hx) * 0.52, 1.0, (h0 - hz) * 0.52));
 
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        float fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 3.0);
+        float fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 2.8);
 
         vec3 waterCol = mix(uShallowColor, uDeepColor, smoothstep(0.05, 0.46, edgeDist));
+
+        // Translucent flowing downstream current ribbons & delicate caustic shimmer
+        float flowLine1 = sin(vUv.x * 18.0 - uTime * 3.8 + sin(vUv.y * 16.0) * 1.4);
+        float flowLine2 = sin(vUv.x * 29.0 - uTime * 5.1 + vUv.y * 22.0);
+        float streak = smoothstep(0.45, 0.96, flowLine1 * 0.6 + flowLine2 * 0.4) * smoothstep(0.04, 0.25, edgeDist);
+        waterCol += vec3(0.2, 0.36, 0.42) * streak * 0.38;
+
         waterCol = mix(waterCol, uSkyReflectColor, clamp(fresnel * 0.74 + 0.16, 0.0, 0.86));
 
         vec3 halfVec = normalize(normalize(uSunDir) + viewDir);
-        float spec = pow(max(dot(n, halfVec), 0.0), 92.0) * 1.3;
+        float spec = pow(max(dot(n, halfVec), 0.0), 86.0) * 1.45;
         waterCol += uSpecColor * spec;
 
         // Animated plunge-pool concentric splash rings right below the massive Crystal Waterfall
         float dPool = length(vWorldPos.xz - vec2(-22.8, -10.5));
         float poolGlow = exp(-dPool * dPool / 34.0);
-        float poolRing = sin(dPool * 4.4 - uTime * 4.5) * 0.5 + 0.5;
-        float poolRing2 = sin(dPool * 7.2 - uTime * 5.8 + 1.2) * 0.5 + 0.5;
-        float foam = smoothstep(0.14, 0.02, edgeDist) * (0.45 + 0.55 * sin(vWorldPos.x * 2.2 - uTime * 2.2));
-        float foamAmt = clamp(foam * 0.52 + poolGlow * (0.42 + 0.36 * poolRing + 0.18 * poolRing2), 0.0, 0.9);
+        float poolRing = sin(dPool * 4.4 - uTime * 4.8) * 0.5 + 0.5;
+        float poolRing2 = sin(dPool * 7.2 - uTime * 6.2 + 1.2) * 0.5 + 0.5;
+        float bankFoam = smoothstep(0.14, 0.02, edgeDist) * (0.42 + 0.58 * sin(vWorldPos.x * 2.6 - uTime * 2.8));
+        float foamAmt = clamp(bankFoam * 0.54 + streak * 0.16 + poolGlow * (0.44 + 0.36 * poolRing + 0.18 * poolRing2), 0.0, 0.92);
         waterCol = mix(waterCol, vec3(0.96, 0.99, 1.0), foamAmt);
 
         float alpha = clamp(smoothstep(0.0, 0.12, edgeDist) * 0.9 + poolGlow * 0.12, 0.18, 0.95);
@@ -321,8 +328,7 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
   // Towering wet-slate canyon rock backdrop & overhanging moss shelves
   const cliffWetMat = new THREE.MeshStandardMaterial({
     map: textures.stoneMap,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.24,
+    ...(isMobile ? {} : { bumpMap: textures.stoneBump, bumpScale: 0.24 }),
     color: 0x3b4840,
     roughness: 0.46,
     metalness: 0.1,
@@ -371,8 +377,8 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
     m.position.set(rx, ry, rz);
     m.scale.set(sx, sy, sz);
     m.rotation.set(idx * 0.15, rot, (idx % 3 - 1) * 0.1);
-    m.castShadow = true;
-    m.receiveShadow = true;
+    m.castShadow = false;
+    m.receiveShadow = !isMobile;
     waterfallGroup.add(m);
   });
 
@@ -456,21 +462,20 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
       }
       float fbm(vec2 p) {
         float v = 0.0;
-        float a = 0.5;
-        for (int i = 0; i < 4; i++) {
+        float a = 0.52;
+        for (int i = 0; i < 3; i++) {
           v += a * noise(p);
           p *= 2.08;
-          a *= 0.5;
+          a *= 0.48;
         }
         return v;
       }
 
       void main() {
-        // Multi-scale vertical streaks simulate heavy rushing fairytale canyon water
+        // Two fast overlapping cascading noise layers simulate rushing fairytale canyon water
         float n1 = fbm(vec2(vUv.x * 8.2, vUv.y * 3.2 + uTime * 1.65));
         float n2 = fbm(vec2(vUv.x * 16.0 + 3.7, vUv.y * 6.4 + uTime * 2.75));
-        float streaks = fbm(vec2(vUv.x * 24.0, vUv.y * 2.1 + uTime * 3.1));
-        float flow = n1 * 0.5 + n2 * 0.3 + streaks * 0.2;
+        float flow = n1 * 0.58 + n2 * 0.42;
 
         // Soft lacy ragged side silhouette so edges never look like straight strips
         float edgeNoise = (n1 - 0.5) * 0.16;
@@ -481,7 +486,7 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
         float foamMask = smoothstep(0.42, 0.76, flow) * 0.82 + topCrest * 0.62 + bottomSplash * 0.78;
 
         // Sparkling sunlit mist glint across fast-falling ribbons
-        float sparkle = pow(max(streaks, 0.0), 4.2) * 0.35;
+        float sparkle = pow(max(n2, 0.0), 4.2) * 0.35;
         vec3 col = mix(uWaterTint, uFoamTint, clamp(foamMask, 0.0, 1.0)) + uSunSparkle * sparkle;
 
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
@@ -498,7 +503,7 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
 
   // Curved organic parabolic cascade sheet builder
   const makeCascadeSheet = (w: number, h: number, forwardDrop: number) => {
-    const geo = new THREE.PlaneGeometry(w, h, 22, 32);
+    const geo = new THREE.PlaneGeometry(w, h, isMobile ? 12 : 20, isMobile ? 16 : 26);
     const p = geo.attributes.position;
     for (let i = 0; i < p.count; i++) {
       const y = p.getY(i);
@@ -554,7 +559,10 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
   splashApron.scale.set(1.35, 1, 0.72);
   wfDisposables.push(splashApronGeo, splashApronMat);
 
-  waterfallGroup.add(tier1, tier2, tier3, tier3Inner, sideL, sideR, splashApron);
+  waterfallGroup.add(tier1, tier2, tier3, sideL, sideR, splashApron);
+  if (!isMobile) {
+    waterfallGroup.add(tier3Inner);
+  }
 
   // Delicate shimmering prismatic RAINBOW MIST ARC across the canyon spray (daylight & golden hour!)
   const rainbowGeo = new THREE.RingGeometry(6.8, 8.9, 48, 1, 0.08, Math.PI - 0.16);
@@ -607,7 +615,8 @@ export function createSkyAndWater(textures: KingdomTextures): SkyWaterSystem {
   // 5. Dense Billowing Rising Mist Cloud Sprites around Waterfall Lagoon & Mid-Tier Shelves
   const foamParticles = new THREE.Group();
   const mistSprites: Array<{ sp: THREE.Sprite; bx: number; by: number; bz: number; phase: number; sc: number }> = [];
-  for (let i = 0; i < 28; i++) {
+  const mistCount = isMobile ? 14 : 26;
+  for (let i = 0; i < mistCount; i++) {
     const sMat = new THREE.SpriteMaterial({
       map: textures.mistPuff,
       transparent: true,

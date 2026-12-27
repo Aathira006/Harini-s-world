@@ -32,7 +32,7 @@ export interface LandmarksSystem {
   dispose: () => void;
 }
 
-export function createLandmarks(textures: KingdomTextures): LandmarksSystem {
+export function createLandmarks(textures: KingdomTextures, isMobile = false): LandmarksSystem {
   const group = new THREE.Group();
   const interactables: InteractiveTarget[] = [];
   const lanternLights: THREE.PointLight[] = [];
@@ -41,8 +41,7 @@ export function createLandmarks(textures: KingdomTextures): LandmarksSystem {
   // Shared calibrated PBR materials
   const stoneMat = new THREE.MeshStandardMaterial({
     map: textures.stoneMap,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.08,
+    ...(isMobile ? {} : { bumpMap: textures.stoneBump, bumpScale: 0.08 }),
     roughness: 0.86,
     metalness: 0.02,
     color: 0xe3dac8,
@@ -64,13 +63,11 @@ export function createLandmarks(textures: KingdomTextures): LandmarksSystem {
     roughness: 0.36,
     metalness: 0.04,
   });
-  const porcelainMat = new THREE.MeshPhysicalMaterial({
+  const porcelainMat = new THREE.MeshStandardMaterial({
     map: textures.porcelainMap,
     color: 0xffffff,
     roughness: 0.16,
-    metalness: 0.02,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.12,
+    metalness: 0.06,
   });
   const goldMat = new THREE.MeshStandardMaterial({
     color: 0xc9a050,
@@ -79,16 +76,14 @@ export function createLandmarks(textures: KingdomTextures): LandmarksSystem {
   });
   const barkMat = new THREE.MeshStandardMaterial({
     map: textures.barkMap,
-    bumpMap: textures.barkBump,
-    bumpScale: 0.14,
+    ...(isMobile ? {} : { bumpMap: textures.barkBump, bumpScale: 0.14 }),
     roughness: 0.92,
     metalness: 0.02,
     color: 0x6d523c,
   });
   const innerBarkMat = new THREE.MeshStandardMaterial({
     map: textures.barkMap,
-    bumpMap: textures.barkBump,
-    bumpScale: 0.08,
+    ...(isMobile ? {} : { bumpMap: textures.barkBump, bumpScale: 0.08 }),
     roughness: 0.88,
     metalness: 0.02,
     color: 0x5c4430,
@@ -267,7 +262,7 @@ export function createLandmarks(textures: KingdomTextures): LandmarksSystem {
     globe.position.set(pier.position.x, yEnd + 1.32, zEnd);
     bridgeGroup.add(cap, globe);
 
-    if (sz === 1) {
+    if (sz === 1 && !isMobile) {
       const bLight = new THREE.PointLight(0xffcb78, 0.5, 9, 1.8);
       bLight.position.set(pier.position.x, yEnd + 1.4, zEnd);
       bridgeGroup.add(bLight);
@@ -435,10 +430,10 @@ export function createLandmarks(textures: KingdomTextures): LandmarksSystem {
     castleGroup.add(spA, spB);
   });
 
-  // Subtle castle warm horizon glow at night
-  const castleGlow = new THREE.PointLight(0xffcb80, 0.85, 38, 1.35);
+  // Subtle castle warm horizon glow at night (skipped on mobile where emissive windows shine directly)
+  const castleGlow = new THREE.PointLight(0xffcb80, isMobile ? 0 : 0.85, 38, 1.35);
   castleGlow.position.set(0, 14, 8);
-  castleGroup.add(castleGlow);
+  if (!isMobile) castleGroup.add(castleGlow);
   group.add(castleGroup);
 
   // =====================================================================
@@ -1046,9 +1041,9 @@ export function createLandmarks(textures: KingdomTextures): LandmarksSystem {
   topFlapPivot.add(waxSeal, sealRim);
 
   // Soft warm magical aura glow emanating from inside the letter
-  const letterGlow = new THREE.PointLight(0xffdca0, 1.4, 7, 1.5);
+  const letterGlow = new THREE.PointLight(0xffdca0, isMobile ? 0 : 1.4, 7, 1.5);
   letterGlow.position.set(0, 0.05, 0.4);
-  letterGroup.add(letterGlow);
+  if (!isMobile) letterGroup.add(letterGlow);
 
   treeGroup.add(letterGroup);
 

@@ -64,13 +64,13 @@ export interface CreaturesSystem {
  * - Large expressive multi-layered anime/Disney eyes (colored iris, deep pupil, dual catchlights, animated upper eyelids)
  * - Authentic physical guiding behavior: walks ahead along the path, pauses and glances back if Harini falls behind!
  */
-export function createCreaturesAndButterflies(textures: KingdomTextures): CreaturesSystem {
+export function createCreaturesAndButterflies(textures: KingdomTextures, isMobile = false): CreaturesSystem {
   const group = new THREE.Group();
   const creatures: CreatureInstance[] = [];
   const butterflies: ButterflyInstance[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
 
-  const pupilMat = new THREE.MeshPhysicalMaterial({ color: 0x171210, roughness: 0.06, metalness: 0.05, clearcoat: 1.0 });
+  const pupilMat = new THREE.MeshStandardMaterial({ color: 0x171210, roughness: 0.08, metalness: 0.12 });
   const catchlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const scleraMat = new THREE.MeshStandardMaterial({ color: 0xfefcf7, roughness: 0.16 });
   const bellyMat = new THREE.MeshStandardMaterial({ color: 0xfffaf0, roughness: 0.8 });
@@ -101,7 +101,7 @@ export function createCreaturesAndButterflies(textures: KingdomTextures): Creatu
     const bodyMat = new THREE.MeshStandardMaterial({ color: profile.bodyColor, roughness: 0.74, metalness: 0.0 });
     const capMat = new THREE.MeshStandardMaterial({ color: profile.capColor, roughness: 0.65, metalness: 0.02 });
     const blushMat = new THREE.MeshStandardMaterial({ color: profile.accentColor, roughness: 0.62 });
-    const irisMat = new THREE.MeshPhysicalMaterial({ color: profile.eyeColor, roughness: 0.1, clearcoat: 1.0 });
+    const irisMat = new THREE.MeshStandardMaterial({ color: profile.eyeColor, roughness: 0.12, metalness: 0.08 });
     disposables.push(bodyMat, capMat, blushMat, irisMat);
 
     const bodyPivot = new THREE.Group();
@@ -317,14 +317,14 @@ export function createCreaturesAndButterflies(textures: KingdomTextures): Creatu
       wShape.bezierCurveTo(-0.28, 0.38, -0.58, 0.24, -0.44, -0.02);
       wShape.bezierCurveTo(-0.36, -0.26, -0.14, -0.24, 0, -0.04);
       const wGeo = new THREE.ShapeGeometry(wShape, 12);
-      const wMat = new THREE.MeshPhysicalMaterial({
+      const wMat = new THREE.MeshStandardMaterial({
         color: 0xfbf7ee,
         transparent: true,
         opacity: 0.72,
         side: THREE.DoubleSide,
         emissive: 0xffdf99,
         emissiveIntensity: 0.32,
-        roughness: 0.18,
+        roughness: 0.22,
       });
       const wl = new THREE.Mesh(wGeo, wMat);
       wl.position.set(-0.08, 0.56, -0.22);
@@ -412,16 +412,22 @@ export function createCreaturesAndButterflies(textures: KingdomTextures): Creatu
     new THREE.Vector3(ANCIENT_TREE_POS.x + 2.5, 3.2, ANCIENT_TREE_POS.z + 3.8),
   ];
 
-  for (let i = 0; i < 30; i++) {
-    const bGroup = new THREE.Group();
-    const wMat = new THREE.MeshStandardMaterial({
-      color: butterflyColors[i % butterflyColors.length],
+  const bMats = butterflyColors.map((col) => {
+    const m = new THREE.MeshStandardMaterial({
+      color: col,
       side: THREE.DoubleSide,
       roughness: 0.42,
-      emissive: butterflyColors[i % butterflyColors.length],
+      emissive: col,
       emissiveIntensity: 0.2,
     });
-    disposables.push(wMat);
+    disposables.push(m);
+    return m;
+  });
+
+  const bfCount = isMobile ? 16 : 24;
+  for (let i = 0; i < bfCount; i++) {
+    const bGroup = new THREE.Group();
+    const wMat = bMats[i % bMats.length];
     const bBody = new THREE.Mesh(bBodyGeo, butterflyBodyMat);
     const wingL = new THREE.Mesh(bWingGeo, wMat);
     const wingR = new THREE.Mesh(bWingGeo, wMat);

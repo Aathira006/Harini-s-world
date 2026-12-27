@@ -267,17 +267,6 @@ export default function App() {
       )}
 
       {letterOpen && <LetterModal onClose={handleCloseLetter} />}
-
-      {!openingVisible && !activeCreature && !activeMemory && !letterOpen && (
-        <div
-          className="sm:hidden fixed top-5 right-4 z-10 pointer-events-none select-none text-right"
-          style={{ textShadow: '0 1px 8px rgba(8, 12, 10, 0.8)' }}
-        >
-          <p className="text-[10px] tracking-wide text-[#eae0cb]/75">
-            © Built and designed by Pairode
-          </p>
-        </div>
-      )}
     </div>
   );
 }
