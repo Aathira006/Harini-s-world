@@ -1,0 +1,6 @@
+{
+  "name": "Harini's Enchanted Kingdom",
+  "description": "A continuous interactive 3D fairytale kingdom secretly created with love by Nitheesh for Harini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
